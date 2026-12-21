@@ -76,8 +76,8 @@ rename_bundle() { # <app> <name>
 
 if [ "$1" = "release" ]; then
   # The copy other people download. Signed with a Developer ID certificate from the
-  # keychain and notarized with the App Store Connect API key in ~/.appstoreconnect,
-  # the one the Lab asc client and Frameclip's release use. BENCH_SIGN_IDENTITY names
+  # keychain and notarized with the App Store Connect API key in ~/.appstoreconnect.
+  # BENCH_SIGN_IDENTITY names
   # another certificate; BENCH_NOTARY_PROFILE names a notarytool keychain profile to use
   # in place of the key. `--sign-only` stops after signing, to try the signed app on
   # this Mac before anything goes to Apple.

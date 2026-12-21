@@ -116,7 +116,7 @@ What the release audit found, which the phases below answer:
   image and the open dialog; `codesign -dv` and System Information show it.
   `BENCH_SIGN_IDENTITY` switches `dev release` to another certificate later.
 - **Notary credentials.** Decided 2026-12-20: `dev release` notarizes with the App Store
-  Connect API key in `~/.appstoreconnect`, as Frameclip's release does.
+  Connect API key in `~/.appstoreconnect`.
 
 R4 so far (2026-12-20): `dev release --sign-only` builds and signs `release/Bench.app`
 with the hardened runtime and `macos/Ghostty.entitlements`; `codesign --verify --deep

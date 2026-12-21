@@ -1,0 +1,32 @@
+# Workspace: Bench's own check. Upstream's workflows are switched off on this repo.
+name: Bench tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+
+      # Bench is built with Xcode 27 locally; the hosted image tops out at 26, so this
+      # takes the newest Xcode it has.
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Build
+        run: zig build
+
+      - name: Test
+        run: ./dev test

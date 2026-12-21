@@ -1,14 +1,56 @@
-> **Bench** is a terminal for macOS built on Ghostty. One window holds a rail of
-> projects, each with its own terminal tabs, beside a workbench: a web preview for web
-> projects and a live simulator with build controls for Xcode projects. Download it from
-> [benchmux.com](https://benchmux.com).
->
-> To build it yourself you need Zig 0.17 and Xcode 27. `./dev run` builds and opens a
-> dev copy, `./dev test` runs Bench's tests, `./dev install` puts a release build in
-> `/Applications/Bench.app`, and `./dev release` makes the signed, notarized download.
-> Bench's own code lives in `macos/Sources/Features/Workspace/`, its plans and decisions
-> in [PLAN.md](PLAN.md). Bench reads your Ghostty config, so a Ghostty setup carries over.
-> Ghostty is MIT licensed; see [LICENSE](LICENSE). The rest of this README is upstream's.
+<p align="center">
+  <img src="images/bench/icon.png" alt="Bench icon" width="96">
+</p>
+
+<h1 align="center">Bench</h1>
+
+<p align="center">
+  <strong>Every project in one window.</strong><br>
+  A terminal for macOS, built on Ghostty.
+</p>
+
+<p align="center">
+  <a href="https://dl.benchmux.com/Bench.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
+</p>
+
+<p align="center">
+  <a href="https://benchmux.com">benchmux.com</a> ·
+  <a href="https://benchmux.com/changelog">Changelog</a> ·
+  <a href="https://benchmux.com/privacy">Privacy</a>
+</p>
+
+<p align="center">
+  <img src="images/bench/window.png" alt="Bench with a project rail, Claude Code in a terminal tab, and a web preview of localhost:5173" width="860">
+</p>
+
+## What it is
+
+One window holds a rail of projects, each with its own terminal tabs, beside a workbench:
+a web preview for web projects and a live simulator with build controls for Xcode
+projects. One click or Control-number lands on a project's tabs and its preview, and the
+rail shows which projects want a look: a red dot when one is waiting on you, an orange one
+when a command failed.
+
+Bench reads your Ghostty config, so a Ghostty setup carries over.
+
+## Build it yourself
+
+You need Zig 0.17 and Xcode 27.
+
+- `./dev run` builds and opens a dev copy
+- `./dev test` runs Bench's tests
+- `./dev install` puts a release build in `/Applications/Bench.app`
+- `./dev release` makes the signed, notarized download
+
+Bench's own code lives in `macos/Sources/Features/Workspace/`, its plans and decisions in
+[PLAN.md](PLAN.md).
+
+## Credits
+
+Made by [@kazdenc](https://x.com/kazdenc). Built on [Ghostty](https://ghostty.org), which
+is MIT licensed; see [LICENSE](LICENSE). Everything below is upstream Ghostty's README.
+
+---
 
 <!-- LOGO -->
 <h1>

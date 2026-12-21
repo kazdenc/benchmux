@@ -3,4 +3,4 @@
 #import "ObjCExceptionCatcher.h"
 #import "VibrantLayer.h"
 // Workspace: simulator screen for the iOS workbench.
-#import "../Features/Workspace/SimulatorFramebuffer.h"
+#import "../Features/Workspace/Workbench/Simulator/SimulatorFramebuffer.h"

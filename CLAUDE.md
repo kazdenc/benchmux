@@ -3,7 +3,8 @@
 A fork of Ghostty for macOS: one window with a rail of projects, each with its own terminal
 tabs, and a workbench beside them (web preview or simulator). Repo `kazdenc/benchmux`.
 The fork's summary is the top of [README.md](README.md); plans, decisions and handoffs are
-in [PLAN.md](PLAN.md); new code lives in `macos/Sources/Features/`. `AGENTS.md` is
+in [docs/plans/](docs/plans/README.md), its look in [docs/DESIGN.md](docs/DESIGN.md); new code
+lives in `macos/Sources/Features/Workspace/` and `macos/Sources/Features/Settings/`. `AGENTS.md` is
 upstream Ghostty's guide: use its build and test commands, and ignore its issue and PR rules,
 which are meant for upstream contributors.
 

@@ -1,0 +1,347 @@
+#!/bin/sh
+# Workspace: one command for the dev loop.
+#   dev run    quit the dev copy, build, open it again
+#   dev test   run the workspace unit tests
+#   dev install   build the release app and put it in /Applications for daily use
+#   dev release [--sign-only]   build, sign, notarize and package release/Bench-<version>.dmg,
+#                               with the update feed that offers it in release/appcast.xml
+#   dev publish   upload release/'s DMG and feed to dl.benchmux.com (Cloudflare R2), then
+#                 stamp the site's changelog with the version and deploy it
+#   dev measure bench|dev|ghostty [seconds]   what a running copy costs while idle
+#   dev tick   a stand-in agent for the measured scene
+# The shell's `dev` function runs this file when called from the repo root; elsewhere use
+# the path to it.
+set -e
+cd "$(dirname "$0")"
+
+app="zig-out/Ghostty.app"
+bundle="com.benchmux.bench.debug"
+binary="$PWD/$app/Contents/MacOS/ghostty"
+library="${BENCH_LIBRARY:-$HOME/Library}"
+support="$library/Application Support"
+
+case "${1:-run}" in
+  run | test | install | release | publish) ;;
+  measure | tick) exec /usr/bin/python3 dev-measure.py "$@" ;;
+  *)
+    echo "usage: dev run | dev test | dev install | dev release | dev publish | dev measure <app> | dev tick" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$1" = "test" ]; then
+  exec xcodebuild test -quiet -project macos/Ghostty.xcodeproj -scheme Ghostty \
+    -configuration Debug -destination platform=macOS \
+    -only-testing:GhosttyTests/WorkspaceStateTests -only-testing:GhosttyTests/WorkspaceContextTests \
+    -only-testing:GhosttyTests/WorkspaceStoreTests -only-testing:GhosttyTests/WorkspaceSnapshotTests \
+    -only-testing:GhosttyTests/WorkspaceSavedFilesTests -only-testing:GhosttyTests/WorkspaceTabListTests \
+    -only-testing:GhosttyTests/WorkspaceAgentsTests -only-testing:GhosttyTests/WorkspaceAttentionTests -only-testing:GhosttyTests/WorkspaceParkingTests -only-testing:GhosttyTests/WorkspaceAgentCacheTests -only-testing:GhosttyTests/WorkspaceSavingTests \
+    -only-testing:GhosttyTests/XcodeBuildTests -only-testing:GhosttyTests/SimulatorDevicesTests \
+    -only-testing:GhosttyTests/SimulatorInputTests -only-testing:GhosttyTests/WorkbenchURLTests -only-testing:GhosttyTests/WorkspaceIconTests -only-testing:GhosttyTests/WorkbenchTabsTests \
+    -only-testing:GhosttyTests/SettingsOverridesTests -only-testing:GhosttyTests/ThemeCatalogTests \
+    -only-testing:GhosttyTests/ThemeDraftTests -only-testing:GhosttyTests/SettingsValuesTests
+fi
+
+# Asks a copy to quit and waits for it. A normal quit saves the window; a copy still up
+# after 20 seconds (a dialog left unanswered) is ended.
+# pgrep misses running apps on this Mac even outside a sandbox; ps lists them.
+copy_pids() { # <binary path>
+  ps -axo pid=,command= | awk -v bin="$1" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if (index($0, bin) == 1) print pid }'
+}
+
+quit_copy() { # <bundle id> <binary path> <name for the message>
+  [ -n "$(copy_pids "$2")" ] || return 0
+  echo "Quitting $3…"
+  osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || true
+  tries=0
+  while [ -n "$(copy_pids "$2")" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 40 ]; then
+      copy_pids "$2" | xargs kill 2>/dev/null || true
+    fi
+    sleep 0.5
+  done
+}
+
+# Xcode's generated plist always names the bundle after the Ghostty target, and the menu
+# bar shows that name, so each copy is renamed after the build and signed again.
+dress_bundle() { # <app> <name>
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName $2" "$1/Contents/Info.plist"
+}
+
+rename_bundle() { # <app> <name>
+  dress_bundle "$1" "$2"
+  codesign --force --sign - --preserve-metadata=entitlements,requirements,flags "$1" 2>/dev/null
+}
+
+if [ "$1" = "release" ]; then
+  # The copy other people download. Signed with a Developer ID certificate from the
+  # keychain and notarized with the App Store Connect API key in ~/.appstoreconnect,
+  # the one the Lab asc client and Frameclip's release use. BENCH_SIGN_IDENTITY names
+  # another certificate; BENCH_NOTARY_PROFILE names a notarytool keychain profile to use
+  # in place of the key. `--sign-only` stops after signing, to try the signed app on
+  # this Mac before anything goes to Apple.
+  # For an update test, BENCH_BUNDLE_ID, BENCH_VERSION and BENCH_FEED_URL build a copy
+  # under another ID, version and feed, so it never touches the daily copy's data.
+  name="Bench"
+  out="release"
+  feed="${BENCH_FEED_URL:-https://dl.benchmux.com/appcast.xml}"
+  sparkle_bin=$(ls -t ~/Library/Developer/Xcode/DerivedData/Ghostty-*/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update 2>/dev/null | head -1)
+  asc="$HOME/.appstoreconnect"
+  notarize() { # <file>
+    if [ -n "$BENCH_NOTARY_PROFILE" ]; then
+      xcrun notarytool submit "$1" --keychain-profile "$BENCH_NOTARY_PROFILE" --wait
+    else
+      key_id=$(plutil -extract key_id raw "$asc/config.json")
+      xcrun notarytool submit "$1" --key "$asc/private_keys/AuthKey_$key_id.p8" \
+        --key-id "$key_id" --issuer "$(plutil -extract issuer_id raw "$asc/config.json")" --wait
+    fi
+  }
+  identity="${BENCH_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
+    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
+  if [ -z "$identity" ]; then
+    echo "No Developer ID Application certificate in the keychain." >&2
+    exit 1
+  fi
+  if [ -z "$sparkle_bin" ]; then
+    echo "Sparkle's tools are missing. Run \`dev test\` once so Xcode fetches the package." >&2
+    exit 1
+  fi
+  if [ "$2" != "--sign-only" ]; then
+    if [ -n "$(git status --porcelain)" ]; then
+      echo "A release is built from a commit. Commit or discard the changes first." >&2
+      exit 1
+    fi
+    # A branch's commit count drops when it is squashed into main, so a release built on
+    # one would carry a build number later releases can't pass. Test builds may.
+    if [ -z "$BENCH_BUNDLE_ID" ] && [ "$(git branch --show-current)" != "main" ]; then
+      echo "Releases are built from main. Set BENCH_BUNDLE_ID for a test build." >&2
+      exit 1
+    fi
+    if [ -z "$BENCH_NOTARY_PROFILE" ] && [ ! -f "$asc/config.json" ]; then
+      echo "No App Store Connect key at $asc/config.json, and BENCH_NOTARY_PROFILE is not set." >&2
+      exit 1
+    fi
+  fi
+
+  echo "Building the release app…"
+  zig build -Doptimize=ReleaseFast --prefix zig-out-release
+
+  staged="$out/$name.app"
+  plist="$staged/Contents/Info.plist"
+  rm -rf "$out"
+  mkdir -p "$out"
+  cp -R zig-out-release/Ghostty.app "$staged"
+  dress_bundle "$staged" "$name"
+  if [ -n "$BENCH_VERSION" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $BENCH_VERSION" "$plist"
+  fi
+  if [ -n "$BENCH_BUNDLE_ID" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BENCH_BUNDLE_ID" "$plist"
+  fi
+  if [ -n "$BENCH_FEED_URL" ]; then
+    /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $feed" "$plist"
+  fi
+  # The downloaded copy checks for updates on its own, after asking on its second launch.
+  /usr/libexec/PlistBuddy -c "Delete :SUEnableAutomaticChecks" "$plist"
+  version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist")
+  # The build number counts commits, so each release's is higher than the last, which
+  # is how the updater tells new from old. A test build adds the version's last part.
+  build=$(git rev-list --count HEAD)
+  if [ -n "$BENCH_VERSION" ]; then build="$build.${BENCH_VERSION##*.}"; fi
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
+  /usr/libexec/PlistBuddy -c "Set :GhosttyCommit $(git rev-parse --short HEAD)" "$plist"
+  # Finder decomposes accented file names when the app leaves the disk image, which
+  # would break the seal, so they are stored that way before signing.
+  .github/scripts/macos-nfd-filenames.sh "$staged"
+
+  # The compiler leaves a debug map in each binary: every source and object file's path
+  # on this Mac, which names the user and the folders. Stripped here, before signing.
+  strip -S "$staged/Contents/MacOS/ghostty" "$staged/Contents/PlugIns/DockTilePlugin.plugin/Contents/MacOS/DockTilePlugin"
+  # Nothing that ships may name this Mac's user or home folder.
+  leaks=$(find "$staged" -type f -print0 | xargs -0 grep -a -l -F -e "$HOME" -e "/Users/$(id -un)/" 2>/dev/null || true)
+  if [ -n "$leaks" ]; then
+    echo "These files still hold this Mac's home folder:" >&2
+    echo "$leaks" | sed "s|$staged/||" >&2
+    exit 1
+  fi
+
+  echo "Signing as ${identity}…"
+  sign() { codesign --force --timestamp --options runtime --sign "$identity" "$@"; }
+  sparkle="$staged/Contents/Frameworks/Sparkle.framework"
+  sign "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+  sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+  sign "$sparkle/Versions/B/Autoupdate"
+  sign "$sparkle/Versions/B/Updater.app"
+  sign "$sparkle"
+  sign "$staged/Contents/PlugIns/DockTilePlugin.plugin"
+  sign --entitlements "${BENCH_ENTITLEMENTS:-macos/Ghostty.entitlements}" "$staged"
+  codesign --verify --deep --strict "$staged"
+
+  if [ "$2" = "--sign-only" ]; then
+    echo "Signed, not notarized: $staged"
+    exit 0
+  fi
+
+  # Notarized twice: the app first, so the ticket stapled to it travels inside the disk
+  # image and the first launch works offline, then the image itself.
+  echo "Notarizing the app…"
+  ditto -c -k --keepParent "$staged" "$out/$name.zip"
+  notarize "$out/$name.zip"
+  xcrun stapler staple "$staged"
+  rm "$out/$name.zip"
+
+  dmg="$out/$name-$version.dmg"
+  mkdir "$out/image"
+  mv "$staged" "$out/image/"
+  ln -s /Applications "$out/image/Applications"
+  hdiutil create -quiet -volname "$name" -srcfolder "$out/image" -format UDZO "$dmg"
+  mv "$out/image/$name.app" "$staged"
+  rm -rf "$out/image"
+  codesign --force --timestamp --sign "$identity" "$dmg"
+
+  echo "Notarizing the disk image…"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+
+  spctl --assess --type execute -vv "$staged"
+  spctl --assess --type open --context context:primary-signature -vv "$dmg"
+  xcrun stapler validate "$dmg"
+
+  # The feed: the one already published, with this version added at the top. The
+  # signature comes from Bench's EdDSA key in the login keychain (account "bench"),
+  # whose public half is SUPublicEDKey.
+  echo "Writing the update feed…"
+  if ! curl -fsS "$feed" -o "$out/appcast.xml" 2>/dev/null; then
+    rm -f "$out/appcast.xml"
+    echo "No feed at $feed yet, starting one."
+  fi
+  signature=$("$sparkle_bin" --account bench -p "$dmg")
+  /usr/bin/python3 dev-appcast.py "$out/appcast.xml" \
+    --version "$version" --build "$build" \
+    --url "${feed%appcast.xml}$(basename "$dmg")" \
+    --length "$(stat -f %z "$dmg")" --signature "$signature" \
+    --minimum "$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$plist")" \
+    --notes "https://benchmux.com/changelog"
+  "$sparkle_bin" --account bench --verify "$dmg" "$signature"
+  echo "Ready: $dmg and $out/appcast.xml"
+  exit 0
+fi
+
+if [ "$1" = "publish" ]; then
+  # Puts the last `dev release` online: the DMG first, then the feed that names it, so the
+  # feed never offers a file that isn't there yet, then the site's changelog. Needs
+  # `wrangler login` with R2 access, and the site repo's folder in BENCH_SITE or in a
+  # git-ignored `.bench-site` file here.
+  bucket="${BENCH_BUCKET:-benchmux-downloads}"
+  base="https://dl.benchmux.com"
+  dmg=$(ls release/Bench-*.dmg 2>/dev/null | head -1)
+  version=$(basename "$dmg" .dmg | sed 's/^Bench-//')
+  site="${BENCH_SITE:-$(cat .bench-site 2>/dev/null)}"
+  site=$(eval echo "$site")
+  if [ ! -f "$site/scripts/stamp-release.mjs" ]; then
+    echo "No site repo found. Put its folder in BENCH_SITE or in .bench-site." >&2
+    exit 1
+  fi
+  if [ "$(git -C "$site" branch --show-current)" != "main" ] || [ -n "$(git -C "$site" status --porcelain)" ]; then
+    echo "The site repo must be on a clean main before a publish." >&2
+    exit 1
+  fi
+  if [ -z "$dmg" ] || [ ! -f release/appcast.xml ]; then
+    echo "Nothing to publish. Run \`dev release\` first." >&2
+    exit 1
+  fi
+  if grep -q "127.0.0.1" release/appcast.xml; then
+    echo "release/ holds a test build. Run \`dev release\` from main first." >&2
+    exit 1
+  fi
+  wrangler() { WRANGLER_HIDE_BANNER=true npx --yes wrangler@4 "$@"; }
+  echo "Uploading $(basename "$dmg")…"
+  wrangler r2 object put "$bucket/$(basename "$dmg")" --remote --file "$dmg" \
+    --content-type application/x-apple-diskimage --cache-control "public, max-age=31536000, immutable" \
+    --content-disposition "attachment; filename=\"$(basename "$dmg")\""
+  curl -fsSI "$base/$(basename "$dmg")" >/dev/null
+  echo "Uploading the feed…"
+  wrangler r2 object put "$bucket/appcast.xml" --remote --file release/appcast.xml \
+    --content-type application/xml --cache-control "no-cache"
+  curl -fsS "$base/appcast.xml" | grep -q "$(basename "$dmg")"
+  # The site's button downloads Bench.dmg, which is always the newest.
+  echo "Pointing Bench.dmg at ${version}…"
+  wrangler r2 object put "$bucket/Bench.dmg" --remote --file "$dmg" \
+    --content-type application/x-apple-diskimage --cache-control "public, max-age=300" \
+    --content-disposition 'attachment; filename="Bench.dmg"'
+  echo "Live: $base/$(basename "$dmg"), $base/Bench.dmg and $base/appcast.xml"
+
+  # The changelog's "next" entry becomes this version; pushing main deploys the site.
+  (
+    cd "$site"
+    git pull -q --ff-only || true
+    node scripts/stamp-release.mjs "$version" "$(date +%F)"
+    if [ -n "$(git status --porcelain)" ]; then
+      git commit -q -am "Release Bench $version"
+    fi
+    git push -q origin main
+  )
+  echo "The site deploys from main: https://benchmux.com/changelog"
+  exit 0
+fi
+
+if [ "$1" = "install" ]; then
+  # The daily copy. It sits beside the stock Ghostty and the dev copy, each with its
+  # own bundle ID, settings and saved workspaces.
+  name="Bench"
+  installed="/Applications/$name.app"
+  release_bundle="com.benchmux.bench"
+
+  # Built first, into its own folder, so the daily copy is only down for the swap.
+  echo "Building the release app…"
+  zig build -Doptimize=ReleaseFast --prefix zig-out-release
+
+  # The bundle is swapped while the old copy runs (it keeps its loaded binary), and the
+  # quit comes last: run from a Bench terminal, quitting Bench ends this script.
+  rm -rf "$installed"
+  cp -R zig-out-release/Ghostty.app "$installed"
+  rename_bundle "$installed" "$name"
+
+  # The first install starts from the dev copy's workspaces instead of an empty rail.
+  if [ ! -e "$support/$release_bundle/workspace.json" ] && [ -e "$support/$bundle/workspace.json" ]; then
+    mkdir -p "$support/$release_bundle"
+    cp "$support/$bundle/workspace.json" "$support/$release_bundle/"
+    cp "$support/$bundle/window.json" "$support/$release_bundle/" 2>/dev/null || true
+    echo "Copied the dev copy's workspaces."
+  fi
+
+  # The Dock and Finder keep an app's old icon across a reinstall at the same path.
+  # Re-register the bundle and restart the Dock so a changed icon shows.
+  touch "$installed"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed"
+  killall Dock 2>/dev/null || true
+
+  # A sandboxed shell (Claude Code's `!`) can't see other apps, so it can't quit the
+  # old copy and `open` would only bring it forward.
+  if ! ps -p $$ >/dev/null 2>&1; then
+    open "$installed" 2>/dev/null || true
+    echo "Installed. Couldn't see running apps from this shell: if $name was open, quit it with Cmd-Q and open it again."
+    exit 0
+  fi
+
+  # Detached and deaf to hangups, so the restart finishes after Bench closes the
+  # terminal this script runs in.
+  echo "Restarting ${name}…"
+  (
+    trap '' HUP
+    quit_copy "$release_bundle" "$installed/Contents/MacOS/ghostty" "$name"
+    open "$installed" || { sleep 1; open "$installed"; }
+  ) </dev/null >/dev/null 2>&1 &
+  exit 0
+fi
+
+# Rebuilding under a running copy hangs it, so it quits first.
+quit_copy "$bundle" "$binary" "the dev copy"
+
+echo "Building…"
+zig build
+rename_bundle "$app" "Bench Dev"
+
+echo "Opening…"
+open "$app" || { sleep 1; open "$app"; }
